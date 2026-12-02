@@ -28,6 +28,29 @@ export function changedPathSet(status) {
   return paths;
 }
 
+export function statusGroups(status) {
+  const files = [...(status ?? [])];
+  return [
+    { id: "staged", label: "Staged Changes", files: files.filter((file) => file.staged) },
+    { id: "changes", label: "Changes", files: files.filter((file) => file.code !== "??" && file.unstaged) },
+    { id: "untracked", label: "Untracked Changes", files: files.filter((file) => file.code === "??") },
+  ].filter((group) => group.files.length);
+}
+
+export function commitSuggestion(branch) {
+  const workItem = String(branch ?? "").split(/[^0-9]+/).find((part) => part.length >= 3);
+  return `feat: ${workItem ? `#${workItem} ` : ""}`;
+}
+
+export function agentCommand(agent, prompt) {
+  const [command, ...args] = agent?.run ?? [];
+  if (!command) return null;
+  const executable = command.replace(/\\/g, "/").split("/").pop().replace(/\.(?:cmd|exe)$/i, "").toLowerCase();
+  if (executable === "claude") return { command, args: [...args, "--print", "--output-format", "text", "--tools", "", prompt] };
+  if (executable === "codex") return { command, args: [...args, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", prompt] };
+  return null;
+}
+
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 
 export async function stageFile(root, path, on, exec) {
@@ -35,6 +58,44 @@ export async function stageFile(root, path, on, exec) {
   if (result.code !== 0) throw new Error((result.stderr || result.stdout || "git add failed").trim());
 }
 
+
+export async function commitStaged(root, message, on, exec) {
+  const value = String(message ?? "").trim();
+  if (!value) throw new Error("Enter a commit message.");
+  const result = await exec("git", [...READ, "commit", "-m", value], { cwd: root, on });
+  if (result.code !== 0) throw new Error((result.stderr || result.stdout || "git commit failed").trim());
+}
+
+export async function getCommitDiff(root, status, on, exec) {
+  const maxLength = 32000, parts = [];
+  let length = 0, truncated = false;
+  const add = (title, value) => {
+    const text = `### ${title}\n${value || "(no text diff)"}\n`;
+    const remaining = maxLength - length;
+    parts.push(text.slice(0, remaining));
+    length += Math.min(text.length, remaining);
+    if (text.length > remaining) truncated = true;
+  };
+  const common = ["--no-color", "--no-ext-diff", "--no-renames", "--unified=2"];
+  const [staged, working] = await Promise.all([
+    exec("git", [...READ, "diff", "--cached", ...common], { cwd: root, on }),
+    exec("git", [...READ, "diff", ...common], { cwd: root, on }),
+  ]);
+  if (staged.code !== 0) throw new Error((staged.stderr || "Could not read staged diff.").trim());
+  if (working.code !== 0) throw new Error((working.stderr || "Could not read working tree diff.").trim());
+  add("Staged diff", staged.stdout);
+  add("Unstaged diff", working.stdout);
+  const untracked = (status ?? []).filter((file) => file.code === "??");
+  for (let index = 0; index < untracked.length; index++) {
+    if (length >= maxLength) { truncated = true; break; }
+    const path = untracked[index].path;
+    const emptyFile = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? "NUL" : "/dev/null";
+    const result = await exec("git", [...READ, "diff", "--no-index", ...common, "--", emptyFile, path], { cwd: root, on });
+    if (result.code !== 0 && result.code !== 1) throw new Error((result.stderr || result.stdout || `Could not read untracked diff: ${path}`).trim());
+    add(`Untracked: ${path}`, result.stdout);
+  }
+  return { text: parts.join("\n"), truncated };
+}
 function parseUnifiedDiff(value) {
   const lines = String(value ?? "").split("\n"), firstHunk = lines.findIndex((line) => line.startsWith("@@ "));
   if (firstHunk < 0) return [];
@@ -103,7 +164,7 @@ export async function stageHunk(root, patch, on, exec) {
   if (!text.includes("\n@@ ")) throw new Error("Selected hunk patch is invalid.");
   let result;
   if (/^[A-Za-z]:[\\/]|^\\\\/.test(root)) {
-    const body = text.replace(/\r?\n$/, "");
+    const body = text.replace(/\r?\n$/, "") + "\n";
     const script = [
       "$ErrorActionPreference = 'Stop'",
       "$patch = @'",
@@ -152,16 +213,18 @@ export async function listRepositoryFiles(folder, on, exec) {
   const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
   if (top.code !== 0) throw new Error((top.stderr || "The focused folder is not in a Git repository.").trim());
   const root = String(top.stdout ?? "").trim();
-  const [listed, statusResult] = await Promise.all([
+  const [listed, statusResult, branchResult] = await Promise.all([
     exec("git", [...READ, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: root, on }),
     exec("git", [...READ, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on }),
+    exec("git", [...READ, "branch", "--show-current"], { cwd: root, on }),
   ]);
   if (listed.code !== 0) throw new Error((listed.stderr || "Could not list repository files.").trim());
   if (statusResult.code !== 0) throw new Error((statusResult.stderr || "Could not read repository status.").trim());
+  if (branchResult.code !== 0) throw new Error((branchResult.stderr || "Could not read the current branch.").trim());
   const status = parseStatus(statusResult.stdout);
   const unique = new Set(status.map((file) => file.path));
   for (const path of String(listed.stdout ?? "").split("\0")) if (path) unique.add(path);
   const allPaths = [...unique], limited = allPaths.length > MAX_FILES;
   const paths = allPaths.slice(0, MAX_FILES);
-  return { root, status, tree: buildTree(paths), limited };
+  return { root, branch: String(branchResult.stdout ?? "").trim(), status, tree: buildTree(paths), limited };
 }
