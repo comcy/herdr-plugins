@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkoutBranch, cloneBareRepository, createWorktree, inspectRepository, parseBranches, scratchBranch } from "../mods/branches-code/git.js";
+import { checkoutBranch, cloneBareRepository, createWorktree, inspectRepository, listWorktreeChanges, parseBranches, scratchBranch } from "../mods/branches-code/git.js";
 
 const sorted = parseBranches("old\t100\nnew\t300\nmid\t200\n", "origin/old\t\t100\norigin/new\t\t300\norigin/mid\t\t200\norigin/HEAD\trefs/remotes/origin/new\t300\n", "origin");
 assert.deepEqual(sorted.local.map((branch) => branch.branch), ["new", "mid", "old"]);
@@ -209,6 +209,93 @@ await fixture(async (tmp) => {
   await assert.rejects(scratchBranch(repo, null, execGit, now + 1000), /no uncommitted changes/);
 });
  
-console.log("ok: recency, repo-relative worktrees, bare cloning, scratch branches, checkout, and dirty-tree safety");
+await fixture(async (tmp) => {
+  const root = join(tmp, "repo");
+  initRepo(root);
+  git(root, ["branch", "destination"]);
+  git(root, ["branch", "other"]);
+  git(root, ["switch", "-q", "-c", "source"]);
+  writeFileSync(join(root, "file.txt"), "staged\n");
+  git(root, ["add", "file.txt"]);
+  writeFileSync(join(root, "file.txt"), "unstaged\n");
+  writeFileSync(join(root, "new file.txt"), "untracked\n");
+  writeFileSync(join(root, "skip.txt"), "keep\n");
+  const repo = await inspectRepository(root, null, execGit);
+  const status = await listWorktreeChanges(root, null, execGit);
+  assert.deepEqual(status.find((f) => f.path === "file.txt"), { path: "file.txt", staged: true, unstaged: true, untracked: false });
+  assert.equal(status.find((f) => f.path === "new file.txt")?.untracked, true);
+  const picked = [{ path: "file.txt", staged: true, unstaged: true }, { path: "new file.txt", untracked: true }];
+  const destination = await createWorktree(repo, { kind: "local", branch: "destination" }, null, execGit, { source: root, branch: "source", files: picked, removeSource: false });
+  assert.equal(git(destination.path, ["show", ":file.txt"]), "staged");
+  assert.equal(readFileSync(join(destination.path, "file.txt"), "utf8"), "unstaged\n");
+  assert.equal(readFileSync(join(destination.path, "new file.txt"), "utf8"), "untracked\n");
+  assert.equal(git(destination.path, ["status", "--porcelain", "--untracked-files=all"]), "MM file.txt\n?? \"new file.txt\"");
+  assert.equal(git(root, ["show", ":file.txt"]), "staged");
+  assert.equal(readFileSync(join(root, "skip.txt"), "utf8"), "keep\n");
+
+  const moved = await createWorktree(repo, { kind: "local", branch: "other" }, null, execGit, { source: root, branch: "source", files: picked, removeSource: true });
+  assert.equal(git(moved.path, ["show", ":file.txt"]), "staged");
+  assert.equal(readFileSync(join(moved.path, "file.txt"), "utf8"), "unstaged\n");
+  assert.throws(() => readFileSync(join(root, "new file.txt"), "utf8"), { code: "ENOENT" });
+  assert.equal(git(root, ["status", "--porcelain", "--untracked-files=all"]), "D  file.txt\n?? skip.txt");
+  assert.equal(readFileSync(join(root, "skip.txt"), "utf8"), "keep\n");
+});
+
+await fixture(async (tmp) => {
+  const root = join(tmp, "repo");
+  initRepo(root);
+  git(root, ["branch", "target"]);
+  git(root, ["switch", "-q", "-c", "source"]);
+  writeFileSync(join(root, "file.txt"), "staged\n");
+  git(root, ["add", "file.txt"]);
+  writeFileSync(join(root, "file.txt"), "unstaged\n");
+  const repo = await inspectRepository(root, null, execGit);
+  const target = await createWorktree(repo, { kind: "local", branch: "target" }, null, execGit, { source: root, branch: "source", files: [{ path: "file.txt", staged: true }], removeSource: false });
+  assert.equal(git(target.path, ["show", ":file.txt"]), "staged");
+  assert.equal(readFileSync(join(target.path, "file.txt"), "utf8"), "staged\n");
+  assert.equal(readFileSync(join(root, "file.txt"), "utf8"), "unstaged\n");
+  await assert.rejects(createWorktree(repo, { kind: "new", branch: "reject" }, null, execGit, { source: root, branch: "source", files: [{ path: "file.txt", staged: true }], removeSource: true }), /Select every state/);
+  assert.equal(readFileSync(join(root, "file.txt"), "utf8"), "unstaged\n");
+});
+
+await fixture(async (tmp) => {
+  const root = join(tmp, "repo");
+  initRepo(root);
+  git(root, ["branch", "target"]);
+  git(root, ["branch", "mixed"]);
+  git(root, ["switch", "-q", "-c", "source"]);
+  writeFileSync(join(root, "file.txt"), "source edit\n");
+  const repo = await inspectRepository(root, null, execGit);
+  const result = await createWorktree(repo, { kind: "local", branch: "target" }, null, execGit, { source: root, branch: "source", files: [{ path: "file.txt", unstaged: true }], removeSource: false });
+  assert.equal(git(result.path, ["status", "--porcelain"]), "M file.txt");
+  assert.equal(readFileSync(join(result.path, "file.txt"), "utf8"), "source edit\n");
+  git(root, ["add", "file.txt"]);
+  writeFileSync(join(root, "file.txt"), "later edit\n");
+  await assert.rejects(createWorktree(repo, { kind: "local", branch: "mixed" }, null, execGit, { source: root, branch: "source", files: [{ path: "file.txt", unstaged: true }], removeSource: false }), /Select the staged state/);
+  assert.equal(readFileSync(join(root, "file.txt"), "utf8"), "later edit\n");
+});
+
+await fixture(async (tmp) => {
+  const root = join(tmp, "repo"), source = join(tmp, "source-tree");
+  initRepo(root);
+  git(root, ["switch", "-q", "-c", "source"]);
+  writeFileSync(join(root, "file.txt"), "source commit\n");
+  git(root, ["add", "file.txt"]);
+  git(root, ["commit", "-qm", "source commit"]);
+  git(root, ["switch", "-q", "main"]);
+  git(root, ["worktree", "add", "-q", source, "source"]);
+  writeFileSync(join(source, "file.txt"), "source change\n");
+  const repo = await inspectRepository(root, null, execGit);
+  const selection = { source, branch: "source", files: [{ path: "file.txt", unstaged: true }], removeSource: false };
+  const created = await createWorktree(repo, { kind: "new", branch: "from-source" }, null, execGit, selection);
+  assert.equal(git(created.path, ["rev-parse", "HEAD"]), git(source, ["rev-parse", "HEAD"]));
+  assert.equal(readFileSync(join(created.path, "file.txt"), "utf8"), "source change\n");
+  git(root, ["branch", "different"]);
+  await assert.rejects(createWorktree(repo, { kind: "local", branch: "different" }, null, execGit, { ...selection, removeSource: true }), /Transfer failed/);
+  assert.equal(readFileSync(join(source, "file.txt"), "utf8"), "source change\n");
+  assert.equal(git(source, ["status", "--porcelain"]), "M file.txt");
+});
+
+console.log("ok: recency, worktrees, cloning, scratch branches, selective staged/unstaged/untracked transfer, source removal, and conflicts");
 
 

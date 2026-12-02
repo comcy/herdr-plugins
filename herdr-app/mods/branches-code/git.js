@@ -144,8 +144,92 @@ export async function checkoutBranch(repo, target, on, exec) {
   return { path: current.code === 0 ? cleanPath(current.out) : repo.top, open: false, created: false };
 }
 
-export async function createWorktree(repo, target, on, exec) {
+export async function listWorktreeChanges(path, on, exec) {
+  const status = await required(exec, path, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], on);
+  const files = [];
+  for (const entry of status.split("\0")) {
+    if (!entry) continue;
+    const code = entry.slice(0, 2), path = entry.slice(3);
+    if (!path || code.includes("U") || code === "AA" || code === "DD") {
+      if (code) throw new Error(`Resolve merge conflicts in the source worktree before transferring changes: ${path}`);
+      continue;
+    }
+    files.push({ path, staged: code !== "??" && code[0] !== " ", unstaged: code !== "??" && code[1] !== " ", untracked: code === "??" });
+  }
+  return files;
+}
+
+const quote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
+const psQuote = (value) => `'${String(value).replace(/'/g, "''")}'`;
+const windowsPath = (path) => /^[A-Za-z]:[\\/]|^\\\\/.test(path);
+
+async function fileCommand(exec, cwd, on, unix, windows) {
+  const win = windowsPath(cwd);
+  const result = await exec(win ? "powershell" : "sh", win ? ["-NoProfile", "-NonInteractive", "-Command", windows] : ["-c", unix], { cwd, on, timeout: 600_000 });
+  if (result.code !== 0) throw new Error(String(result.stderr || result.stdout || "Could not transfer selected file.").trim());
+}
+
+async function transferDiff(source, destination, path, staged, on, exec) {
+  // Git writes the binary patch to its private directory: no shell pipe or text encoding can corrupt it.
+  const patch = await required(exec, destination, ["rev-parse", "--path-format=absolute", "--git-path", `herdr-transfer-${Date.now()}-${Math.random().toString(36).slice(2)}.patch`], on);
+  const diff = ["diff", "--binary", "--full-index", "--no-ext-diff", "--no-renames", ...(staged ? ["--cached"] : []), `--output=${patch}`, "--", path];
+  const apply = `git apply ${staged ? "--index " : ""}`;
+  const unix = `git -C ${quote(source)} ${diff.map(quote).join(" ")} && ${apply}--check ${quote(patch)} && ${apply}${quote(patch)}; result=$?; rm -f -- ${quote(patch)}; exit "$result"`;
+  const ps = `$patch = ${psQuote(patch)}; try { & git -C ${psQuote(source)} ${diff.map(psQuote).join(" ")}; if ($LASTEXITCODE -ne 0) { throw 'git diff failed' }; & git apply ${staged ? "--index " : ""}--check $patch; if ($LASTEXITCODE -ne 0) { throw 'Changes do not apply cleanly to the destination branch' }; & git apply ${staged ? "--index " : ""}$patch; if ($LASTEXITCODE -ne 0) { throw 'git apply failed' } } finally { Remove-Item -LiteralPath $patch -Force -ErrorAction SilentlyContinue }`;
+  await fileCommand(exec, destination, on, unix, ps);
+}
+
+async function transferUntracked(source, destination, path, on, exec) {
+  const from = join(source, path), to = join(destination, path);
+  const unix = `[ ! -e ${quote(to)} ] && [ ! -L ${quote(to)} ] && mkdir -p -- ${quote(parent(to))} && [ ! -L ${quote(parent(to))} ] && cp -p -- ${quote(from)} ${quote(to)}`;
+  const ps = `$from = ${psQuote(from)}; $to = ${psQuote(to)}; if (Test-Path -LiteralPath $to) { throw 'Destination file already exists' }; New-Item -ItemType Directory -Force -Path ${psQuote(parent(to))} | Out-Null; Copy-Item -LiteralPath $from -Destination $to -ErrorAction Stop`;
+  await fileCommand(exec, destination, on, unix, ps);
+}
+
+async function deleteSourceFile(source, file, on, exec) {
+  if (!file.untracked) { await required(exec, source, ["rm", "-f", "--", file.path], on); return; }
+  const path = join(source, file.path);
+  await fileCommand(exec, source, on, `rm -- ${quote(path)}`, `Remove-Item -LiteralPath ${psQuote(path)} -Force -ErrorAction Stop`);
+}
+
+async function validateTransfer(repo, selection, on, exec) {
+  const listing = parseWorktrees(await required(exec, repo.source, ["worktree", "list", "--porcelain"], on));
+  const source = listing.find((tree) => tree.path === selection.source && tree.branch === selection.branch);
+  if (!source) throw new Error("The selected source branch is not checked out anymore. Refresh the dialog.");
+  const current = await listWorktreeChanges(source.path, on, exec);
+  const available = new Map(current.map((file) => [file.path, file]));
+  const files = selection.files ?? [];
+  if (!Array.isArray(files) || new Set(files.map((file) => file.path)).size !== files.length) throw new Error("Select each changed file only once.");
+  for (const file of files) {
+    const live = available.get(file.path);
+    if (!live || !["staged", "unstaged", "untracked"].some((part) => file[part]) || ["staged", "unstaged", "untracked"].some((part) => file[part] && !live[part])) throw new Error(`Source changes changed for ${file.path}. Refresh the dialog.`);
+    if (file.unstaged && live.staged && !file.staged) throw new Error(`Select the staged state of ${file.path} too: its unstaged patch depends on that index version.`);
+    if (selection.removeSource && ["staged", "unstaged", "untracked"].some((part) => live[part] && !file[part])) throw new Error(`Select every state of ${file.path} before removing it from the source.`);
+  }
+  return source;
+}
+
+async function transferChanges(repo, destination, selection, on, exec) {
+  const source = await validateTransfer(repo, selection, on, exec);
+  const files = selection.files ?? [];
+  for (const file of files) {
+    try {
+      if (file.staged) await transferDiff(source.path, destination, file.path, true, on, exec);
+      if (file.unstaged) await transferDiff(source.path, destination, file.path, false, on, exec);
+      if (file.untracked) await transferUntracked(source.path, destination, file.path, on, exec);
+    } catch (error) { throw new Error(`Transfer failed for ${file.path}. Source unchanged; destination kept at ${destination}. ${error.message}`); }
+  }
+  if (selection.removeSource) {
+    for (const file of files) {
+      try { await deleteSourceFile(source.path, file, on, exec); }
+      catch (error) { throw new Error(`Destination created at ${destination}, but source removal failed for ${file.path}: ${error.message}`); }
+    }
+  }
+}
+
+export async function createWorktree(repo, target, on, exec, selection = null) {
   if (!repo || !target?.branch || !["local", "remote", "new"].includes(target.kind)) throw new Error("Invalid worktree selection.");
+  if (selection) await validateTransfer(repo, selection, on, exec);
   let localExists = false;
   if (target.kind === "new") {
     const valid = await git(exec, repo.source, ["check-ref-format", "--branch", target.branch], on);
@@ -170,13 +254,15 @@ export async function createWorktree(repo, target, on, exec) {
   }
 
   const path = worktreePath(repo, target.branch);
+  if (selection?.source === path) throw new Error("Source and destination worktree paths must differ.");
   const args = target.kind === "new"
-    ? ["worktree", "add", "-b", target.branch, path, "HEAD"]
+    ? ["worktree", "add", "-b", target.branch, path, selection?.branch ?? "HEAD"]
     : target.kind === "remote" && !localExists
       ? ["worktree", "add", "--track", "-b", target.branch, path, target.ref]
       : ["worktree", "add", path, target.branch];
   const added = await git(exec, repo.source, args, on, 600_000);
   if (added.code !== 0) throw new Error(added.err || "git worktree add failed.");
+  if (selection) await transferChanges(repo, path, selection, on, exec);
   return { path, open: true, created: true };
 }
 
