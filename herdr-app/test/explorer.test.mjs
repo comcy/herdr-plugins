@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedPathSet, getFileDiff, listRepositoryFiles, parseStatus, stageFile, stageHunk } from "../mods/git-explorer/git.js";
+import { agentCommand, changedPathSet, commitStaged, commitSuggestion, getCommitDiff, getFileDiff, listRepositoryFiles, parseStatus, stageFile, stageHunk, statusGroups } from "../mods/git-explorer/git.js";
 
 function git(cwd, args) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -19,6 +19,18 @@ async function execGit(command, args, { cwd }) {
 
 const changed = changedPathSet([{ path: "src/nested/changed.ts" }]);
 assert.deepEqual([...changed].sort(), ["src", "src/nested", "src/nested/changed.ts"]);
+
+assert.equal(commitSuggestion("features/941790-fix-mapping"), "feat: #941790 ");
+assert.equal(commitSuggestion("fix/typo"), "feat: ");
+assert.deepEqual(agentCommand({ run: ["claude", "--model", "sonnet"] }, "prompt"), {
+  command: "claude",
+  args: ["--model", "sonnet", "--print", "--output-format", "text", "--tools", "", "prompt"],
+});
+assert.deepEqual(agentCommand({ run: ["codex"] }, "prompt"), {
+  command: "codex",
+  args: ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", "prompt"],
+});
+assert.equal(agentCommand({ run: ["other-agent"] }, "prompt"), null);
 
 const temp = mkdtempSync(join(tmpdir(), "herdr-explorer-"));
 try {
@@ -57,6 +69,11 @@ try {
     [byPath.get("deleted file.txt")?.kind, byPath.get("deleted file.txt")?.unstaged],
     ["D", true],
   );
+  assert.deepEqual(statusGroups(status).map((group) => [group.id, group.files.map((file) => file.path).sort()]), [
+    ["staged", ["staged file.txt"]],
+    ["changes", ["deleted file.txt", "staged file.txt", "unstaged file.txt"]],
+    ["untracked", ["untracked file.txt"]],
+  ]);
   assert.equal(readFileSync(join(root, "staged file.txt"), "utf8"), "staged and unstaged change\n");
   assert.equal(git(root, ["show", ":staged file.txt"]), "staged change\n");
 } finally {
@@ -118,6 +135,13 @@ try {
   await stageFile(root, "--target file.txt", null, execGit);
   assert.equal(git(root, ["diff", "--cached", "--name-only"]).trim(), "--target file.txt");
   assert.equal(git(root, ["diff", "--name-only"]).trim(), "other file.txt");
+  const status = parseStatus(git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]));
+  const diff = await getCommitDiff(root, status, null, execGit);
+  assert.match(diff.text, /selected change/);
+  assert.match(diff.text, /unselected change/);
+  await commitStaged(root, "feat: #123 commit selected file", null, execGit);
+  assert.equal(git(root, ["log", "-1", "--format=%s"]).trim(), "feat: #123 commit selected file");
+  assert.equal(git(root, ["diff", "--name-only"]).trim(), "other file.txt");
 } finally {
   rmSync(stageTemp, { recursive: true, force: true });
 }
@@ -142,6 +166,10 @@ try {
   assert.equal(listing.root, git(root, ["rev-parse", "--show-toplevel"]).trim());
   assert.deepEqual(listing.tree.get("src").map((entry) => entry.name), ["new file.js", "tracked file.js"]);
   assert.equal(listing.status.find((entry) => entry.path === "src/new file.js")?.kind, "A");
+  assert.equal(listing.branch, "main");
+  const diff = await getCommitDiff(root, listing.status, null, execGit);
+  assert.match(diff.text, /new file\.js/);
+  assert.match(diff.text, /untracked/);
 } finally {
   rmSync(listTemp, { recursive: true, force: true });
 }
