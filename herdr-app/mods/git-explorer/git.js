@@ -58,6 +58,11 @@ export async function stageFile(root, path, on, exec) {
   if (result.code !== 0) throw new Error((result.stderr || result.stdout || "git add failed").trim());
 }
 
+export async function unstageFile(root, path, on, exec) {
+  const result = await exec("git", [...READ, "restore", "--staged", "--", path], { cwd: root, on });
+  if (result.code !== 0) throw new Error((result.stderr || result.stdout || "git restore --staged failed").trim());
+}
+
 
 export async function commitStaged(root, message, on, exec) {
   const value = String(message ?? "").trim();
