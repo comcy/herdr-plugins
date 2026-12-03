@@ -2,7 +2,7 @@
 // Uses the Azure DevOps CLI extension; polls every 15 s, only while this panel is shown.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, spaces, panes, theme, layout } from "herdr";
+import { exec, spaces, panes, theme, layout, window } from "herdr";
 
 const RUNS = ["pipelines", "runs", "list", "--top", "6", "-o", "json"];
 const PRS = ["repos", "pr", "list", "--status", "active", "--top", "15", "-o", "json"];
@@ -11,6 +11,7 @@ const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "�
 const find = (n, id) => (n?.id === id ? n : (n?.children ?? []).map((c) => find(c, id)).find(Boolean));
 const branch = (s) => (s ?? "").replace(/^refs\/heads\//, "");
 const errText = (e) => String(e?.message ?? e);
+const az = (args, at) => exec(window()?.platform === "windows" ? "az.cmd" : "az", args, at);
 
 function runUrl(r) {
   const web = r?._links?.web?.href;
@@ -61,7 +62,7 @@ export default class AdoWatch extends View {
     });
   }
   async result(args, at) {
-    const r = await exec("az", args, at);
+    const r = await az(args, at);
     if (r.code !== 0) throw new Error(r.stderr?.trim() || "az failed");
     const value = JSON.parse(r.stdout);
     if (!Array.isArray(value)) throw new Error("az returned an unexpected list");
@@ -73,7 +74,7 @@ export default class AdoWatch extends View {
       await Promise.all(runs.filter((r) => ["inprogress", "cancelling"].includes(String(r.status).toLowerCase()) && r.id != null && r.project?.name)
         .map(async (r) => {
           try {
-            const timeline = await exec("az", ["devops", "invoke", "--area", "build", "--resource", "timeline", "--api-version", "7.1", "--route-parameters", `project=${r.project.name}`, `buildId=${r.id}`, "-o", "json"], at);
+            const timeline = await az(["devops", "invoke", "--area", "build", "--resource", "timeline", "--api-version", "7.1", "--route-parameters", `project=${r.project.name}`, `buildId=${r.id}`, "-o", "json"], at);
             if (timeline.code === 0) r.timeline = JSON.parse(timeline.stdout);
           } catch { /* Pipeline status remains useful if timeline details are unavailable. */ }
         }));
