@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentCommand, changedPathSet, commitStaged, commitSuggestion, getCommitDiff, getFileDiff, listRepositoryFiles, parseStatus, stageFile, stageHunk, statusGroups } from "../mods/git-explorer/git.js";
+import { agentCommand, changedPathSet, commitStaged, commitSuggestion, getCommitDiff, getFileDiff, listRepositoryFiles, parseStatus, stageFile, stageHunk, statusGroups, unstageFile } from "../mods/git-explorer/git.js";
 
 function git(cwd, args) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -132,6 +132,14 @@ try {
     const result = spawnSync(command, args, { cwd, encoding: "utf8" });
     return { code: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
   };
+  await stageFile(root, "--target file.txt", null, execGit);
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]).trim(), "--target file.txt");
+  writeFileSync(join(root, "--target file.txt"), "selected and unstaged change\n");
+  await unstageFile(root, "--target file.txt", null, execGit);
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]).trim(), "");
+  assert.equal(readFileSync(join(root, "--target file.txt"), "utf8"), "selected and unstaged change\n");
+  assert.deepEqual(git(root, ["diff", "--name-only"]).trim().split("\n").sort(), ["--target file.txt", "other file.txt"]);
+  writeFileSync(join(root, "--target file.txt"), "selected change\n");
   await stageFile(root, "--target file.txt", null, execGit);
   assert.equal(git(root, ["diff", "--cached", "--name-only"]).trim(), "--target file.txt");
   assert.equal(git(root, ["diff", "--name-only"]).trim(), "other file.txt");

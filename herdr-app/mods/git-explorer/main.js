@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Editor, EditorState, Input, InputState } from "gpui-base";
 import { checking, exec, focused, knownAgents, layout, panes, props, readTextFile, run, setShared, shared, spaces, theme, window, writeTextFile } from "herdr";
-import { agentCommand, buildTree, changedPathSet, commitSuggestion, commitStaged, getCommitDiff, getFileDiff, listRepositoryFiles, stageFile, stageHunk, statusGroups } from "./git.js";
+import { agentCommand, buildTree, changedPathSet, commitSuggestion, commitStaged, getCommitDiff, getFileDiff, listRepositoryFiles, stageFile, stageHunk, statusGroups, unstageFile } from "./git.js";
 
 const find = (node, id) => node?.id === id ? node : (node?.children ?? []).map((child) => find(child, id)).find(Boolean);
 const basename = (path) => String(path ?? "").replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? "";
@@ -260,6 +260,29 @@ export default class GitExplorer extends View {
       cx.notify();
     });
   }
+  unstage(path, cx) {
+    if (!this.root || this.busy) return;
+    const root = this.root, on = location().on;
+    this.busy = path;
+    this.note = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let succeeded = false;
+      try {
+        await unstageFile(root, path, on, exec);
+        succeeded = true;
+      } catch (e) {
+        this.note = `Could not unstage ${path}: ${String(e?.message ?? e)}`;
+      }
+      this.busy = null;
+      if (succeeded) {
+        bumpStatusRevision();
+        this.last = 0;
+        this.refresh(cx, true);
+      }
+      cx.notify();
+    });
+  }
 
   commit(cx) {
     const message = this.commitInput.value().trim();
@@ -389,7 +412,10 @@ export default class GitExplorer extends View {
           .when(!this.busy, (button) => button.cursor_pointer().hover((s) => s.bg(t.selected)).on_click((_e, cx) => { cx.stop_propagation(); this.stage(entry.path, cx); }))
           .text_color(this.busy ? t.dim : t.accent).tooltip(this.busy === entry.path ? "Staging…" : `Stage ${entry.path}`)
           .child(this.busy === entry.path ? "…" : "+")))
-        .when(!entry.directory && status?.staged, (el) => el.child(div().w(22).flex_none().text_size(11).text_color(t.ansi2).tooltip("Staged").child("✓")));
+        .when(!entry.directory && status?.staged, (el) => el.child(div().id(`explorer-unstage-${group}-${encodeURIComponent(entry.path)}`).w(22).h(22).flex_none().flex().items_center().justify_center().rounded(5)
+          .when(!this.busy, (button) => button.cursor_pointer().hover((s) => s.bg(t.selected)).on_click((_e, cx) => { cx.stop_propagation(); this.unstage(entry.path, cx); }))
+          .text_color(this.busy ? t.dim : t.ansi2).tooltip(this.busy === entry.path ? "Unstaging…" : `Unstage ${entry.path}`)
+          .child(this.busy === entry.path ? "…" : "−")));
       out.push(row);
       if (entry.directory && open) this.rows(entry.path, depth + 1, out, t, tree, group);
     }
