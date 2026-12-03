@@ -2,8 +2,8 @@
 // branches without a checkout switch the current tree, or create a worktree for .bare repos.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { closeOverlay, exec, layout, openOverlay, panes, props, run, spaces, theme } from "herdr";
-import { checkoutBranch, cloneBareRepository, createWorktree, inspectRepository, listWorktreeChanges, scratchBranch } from "./git.js";
+import { exec, focused, layout, openOverlay, closeOverlay, panes, props, run, spaces, theme } from "herdr";
+import { checkoutBranch, cloneBareRepository, createWorktree, focusedRepositoryLocation, inspectRepository, listWorktreeChanges, scratchBranch } from "./git.js";
 
 const find = (node, id) => node?.id === id ? node : (node?.children ?? []).map((child) => find(child, id)).find(Boolean);
 const pathText = (path) => {
@@ -205,8 +205,7 @@ export default class Branches extends View {
     return Boolean(panel && !panel.hidden && body?.active === "branches");
   }
   where() {
-    const space = spaces().find((item) => item.active);
-    return { cwd: panes().find((pane) => pane.focused)?.cwd ?? space?.folder, on: space?.machine ?? null };
+    return focusedRepositoryLocation(focused(), panes(), spaces());
   }
   load(cx) {
     if (!this.visible() || this.loading || this.busy) return;
@@ -251,7 +250,7 @@ export default class Branches extends View {
     });
   }
   scratch(cx) {
-    if (this.busy || !this.repo?.top || this.repo.isBare) return;
+    if (this.busy || !this.repo?.top || this.repo.isBare || JSON.stringify(this.where()) !== this.loc) return;
     const repo = this.repo, at = this.where();
     this.busy = "scratch";
     this.error = "";
@@ -259,8 +258,11 @@ export default class Branches extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       let branch = "";
-      try { branch = await scratchBranch(repo, at.on, exec); }
-      catch (e) { this.error = String(e?.message ?? e); }
+      try {
+        const currentRepo = await inspectRepository(at.cwd, at.on, exec);
+        if (currentRepo.top !== repo.top || JSON.stringify(this.where()) !== this.loc) throw new Error("The focused repository changed; refresh the branch list and try again.");
+        branch = await scratchBranch(currentRepo, at.on, exec);
+      } catch (e) { this.error = String(e?.message ?? e); }
       this.busy = null;
       if (branch) { this.notice = `Changes moved to ${branch}.`; this.last = 0; this.load(cx); }
       cx.notify();
@@ -410,7 +412,7 @@ export default class Branches extends View {
     if (this.mode === "clone") return this.renderClone();
     const t = theme(), repo = this.repo;
     const branchName = repo?.currentBranch ?? (repo?.isBare ? "bare repository" : "detached HEAD");
-    const canScratch = Boolean(repo?.top && !repo.isBare && !this.busy);
+    const canScratch = Boolean(repo?.top && !repo.isBare && !this.busy && JSON.stringify(this.where()) === this.loc);
     const local = repo?.branches.local ?? [], remote = repo?.branches.remote ?? [];
     const body = v_flex().id("branches-list").flex_1().min_h(0).overflow_y_scrollbar().gap(3).p(6)
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_color(t.ansi1).child(this.error)))

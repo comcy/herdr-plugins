@@ -1,3 +1,11 @@
+export function focusedRepositoryLocation(focus, paneList, spaceList) {
+  const space = spaceList.find((item) => item.id === focus?.space) ?? spaceList.find((item) => item.active);
+  const pane = focus?.pane
+    ? paneList.find((item) => item.pane === focus.pane)
+    : paneList.find((item) => item.focused && space?.tabs?.some((tab) => tab.id === item.tab));
+  return { cwd: focus?.cwd ?? pane?.cwd ?? space?.folder, on: space?.machine ?? null };
+}
+
 const text = (value) => String(value ?? "").replace(/\r?\n$/, "");
 const cleanPath = (value) => text(value).replace(/\\/g, "/").replace(/\/+$/, "") || "/";
 const base = (value) => cleanPath(value).split("/").pop();

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkoutBranch, cloneBareRepository, createWorktree, inspectRepository, listWorktreeChanges, parseBranches, scratchBranch } from "../mods/branches-code/git.js";
+import { checkoutBranch, cloneBareRepository, createWorktree, focusedRepositoryLocation, inspectRepository, listWorktreeChanges, parseBranches, scratchBranch } from "../mods/branches-code/git.js";
 
 const sorted = parseBranches("old\t100\nnew\t300\nmid\t200\n", "origin/old\t\t100\norigin/new\t\t300\norigin/mid\t\t200\norigin/HEAD\trefs/remotes/origin/new\t300\n", "origin");
 assert.deepEqual(sorted.local.map((branch) => branch.branch), ["new", "mid", "old"]);
@@ -19,6 +19,8 @@ const execGit = async (command, args, { cwd }) => {
   const r = spawnSync(command, args, { cwd, encoding: "utf8" });
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };
+
+const pathText = (value) => String(value).replace(/\\/g, "/");
 function initRepo(path) {
   mkdirSync(path, { recursive: true });
   git(path, ["init", "-q", "-b", "main"]);
@@ -33,6 +35,18 @@ async function fixture(fn) {
   try { await fn(root); } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
+assert.deepEqual(focusedRepositoryLocation(
+  { space: "target-space", pane: "actual", cwd: null },
+  [{ pane: "stale", focused: true, cwd: "C:/w/herdr-plugins", tab: "plugin-tab" }, { pane: "actual", focused: true, cwd: "C:/work/target-repo", tab: "target-tab" }],
+  [{ id: "plugin-space", active: true, folder: "C:/w/herdr-plugins", machine: null, tabs: [{ id: "plugin-tab" }] }, { id: "target-space", active: false, folder: "C:/work/target-repo", machine: "target-machine", tabs: [{ id: "target-tab" }] }],
+), { cwd: "C:/work/target-repo", on: "target-machine" });
+
+assert.deepEqual(focusedRepositoryLocation(
+  { space: "target-space", pane: null, cwd: null },
+  [{ pane: "stale", focused: true, cwd: "C:/w/herdr-plugins", tab: "plugin-tab" }, { pane: "target", focused: false, cwd: "C:/work/target-repo", tab: "target-tab" }],
+  [{ id: "plugin-space", active: true, folder: "C:/w/herdr-plugins", machine: null, tabs: [{ id: "plugin-tab" }] }, { id: "target-space", active: false, folder: "C:/work/target-repo", machine: "target-machine", tabs: [{ id: "target-tab" }] }],
+), { cwd: "C:/work/target-repo", on: "target-machine" });
+
 await fixture(async (tmp) => {
   const repoPath = join(tmp, "repo");
   initRepo(repoPath);
@@ -40,7 +54,7 @@ await fixture(async (tmp) => {
   const repo = await inspectRepository(repoPath, null, execGit);
   assert.deepEqual(repo.branches.local.map((b) => b.branch), ["feature/local", "main"]);
   const result = await checkoutBranch(repo, { kind: "local", branch: "feature/local" }, null, execGit);
-  assert.equal(result.path, repoPath);
+  assert.equal(pathText(result.path), pathText(repoPath));
   assert.equal(result.open, false);
   assert.equal(git(repoPath, ["branch", "--show-current"]), "feature/local");
 });
@@ -73,11 +87,11 @@ await fixture(async (tmp) => {
   const worktreeTarget = repo.branches.remote.find((b) => b.remoteRef === "origin/feature/worktree");
   assert.ok(worktreeTarget);
   const worktree = await createWorktree(repo, worktreeTarget, null, execGit);
-  assert.equal(worktree.path, join(tmp, "repo.worktrees", "feature", "worktree"));
+  assert.equal(pathText(worktree.path), pathText(join(tmp, "repo.worktrees", "feature", "worktree")));
   assert.equal(git(worktree.path, ["branch", "--show-current"]), "feature/worktree");
   assert.equal(git(worktree.path, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]), "origin/feature/worktree");
   const result = await checkoutBranch(repo, target, null, execGit);
-  assert.equal(result.path, repoPath);
+  assert.equal(pathText(result.path), pathText(repoPath));
   assert.equal(git(repoPath, ["branch", "--show-current"]), "feature/remote");
   assert.equal(git(repoPath, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]), "origin/feature/remote");
 });
@@ -89,7 +103,7 @@ await fixture(async (tmp) => {
   git(repoPath, ["worktree", "add", "-q", worktreePath, "feature"]);
   const repo = await inspectRepository(repoPath, null, execGit);
   const result = await checkoutBranch(repo, { kind: "local", branch: "feature" }, null, execGit);
-  assert.deepEqual(result, { path: worktreePath, open: true, created: false });
+  assert.deepEqual({ ...result, path: pathText(result.path) }, { path: pathText(worktreePath), open: true, created: false });
   assert.equal(git(repoPath, ["branch", "--show-current"]), "main");
   assert.equal(git(worktreePath, ["branch", "--show-current"]), "feature");
 });
@@ -113,18 +127,18 @@ await fixture(async (tmp) => {
   const repo = await inspectRepository(barePath, null, execGit);
   assert.equal(repo.worktreeMode, true);
   assert.equal(repo.bareLayout, true);
-  assert.equal(repo.repoRoot, project);
+  assert.equal(pathText(repo.repoRoot), pathText(project));
   const target = repo.branches.remote.find((b) => b.remoteRef === "origin/features/some-test-workztree");
   assert.ok(target);
   const result = await checkoutBranch(repo, target, null, execGit);
-  assert.equal(result.path, join(project, "features", "some-test-workztree"));
+  assert.equal(pathText(result.path), pathText(join(project, "features", "some-test-workztree")));
   assert.equal(result.open, true);
   assert.equal(result.created, true);
   assert.equal(git(result.path, ["branch", "--show-current"]), "features/some-test-workztree");
   assert.equal(git(barePath, ["config", "--get", "branch.features/some-test-workztree.remote"]), "origin");
   const localMain = repo.branches.local.find((branch) => branch.branch === "main");
   const localResult = await createWorktree(repo, localMain, null, execGit);
-  assert.equal(localResult.path, join(project, "main"));
+  assert.equal(pathText(localResult.path), pathText(join(project, "main")));
   assert.equal(git(localResult.path, ["branch", "--show-current"]), "main");
 });
 
@@ -149,14 +163,14 @@ await fixture(async (tmp) => {
   git(repoPath, ["branch", "feature/existing"]);
   const repo = await inspectRepository(repoPath, null, execGit);
   const existing = await createWorktree(repo, { kind: "local", branch: "feature/existing" }, null, execGit);
-  assert.equal(existing.path, join(tmp, "repo.worktrees", "feature", "existing"));
+  assert.equal(pathText(existing.path), pathText(join(tmp, "repo.worktrees", "feature", "existing")));
   assert.equal(git(existing.path, ["branch", "--show-current"]), "feature/existing");
   assert.equal(git(repoPath, ["branch", "--show-current"]), "main");
   await assert.rejects(createWorktree(repo, { kind: "local", branch: "feature/existing" }, null, execGit), /already checked out/);
 
   const baseCommit = git(repoPath, ["rev-parse", "HEAD"]);
   const fresh = await createWorktree(repo, { kind: "new", branch: "feature/dialog" }, null, execGit);
-  assert.equal(fresh.path, join(tmp, "repo.worktrees", "feature", "dialog"));
+  assert.equal(pathText(fresh.path), pathText(join(tmp, "repo.worktrees", "feature", "dialog")));
   assert.equal(git(fresh.path, ["branch", "--show-current"]), "feature/dialog");
   assert.equal(git(fresh.path, ["rev-parse", "HEAD"]), baseCommit);
   assert.equal(git(repoPath, ["branch", "--show-current"]), "main");
@@ -171,9 +185,9 @@ await fixture(async (tmp) => {
 
   const cloned = await cloneBareRepository(tmp, remote, "", null, execGit);
   assert.equal(cloned.name, "remote");
-  assert.equal(cloned.repoRoot, join(tmp, "remote"));
-  assert.equal(cloned.barePath, join(tmp, "remote", ".bare"));
-  assert.equal(cloned.path, join(tmp, "remote", "main"));
+  assert.equal(pathText(cloned.repoRoot), pathText(join(tmp, "remote")));
+  assert.equal(pathText(cloned.barePath), pathText(join(tmp, "remote", ".bare")));
+  assert.equal(pathText(cloned.path), pathText(join(tmp, "remote", "main")));
   assert.equal(git(cloned.path, ["show", "HEAD:file.txt"]), "main");
   const repo = await inspectRepository(cloned.path, null, execGit);
   assert.equal(repo.bareLayout, true);
