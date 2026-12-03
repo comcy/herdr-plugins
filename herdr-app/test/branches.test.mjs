@@ -26,6 +26,7 @@ function initRepo(path) {
   git(path, ["init", "-q", "-b", "main"]);
   git(path, ["config", "user.name", "Herdr Test"]);
   git(path, ["config", "user.email", "herdr-test@example.invalid"]);
+  git(path, ["config", "core.autocrlf", "false"]);
   writeFileSync(join(path, "file.txt"), "main\n");
   git(path, ["add", "file.txt"]);
   git(path, ["commit", "-qm", "main"]);

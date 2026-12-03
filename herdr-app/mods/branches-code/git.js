@@ -202,7 +202,7 @@ async function deleteSourceFile(source, file, on, exec) {
 
 async function validateTransfer(repo, selection, on, exec) {
   const listing = parseWorktrees(await required(exec, repo.source, ["worktree", "list", "--porcelain"], on));
-  const source = listing.find((tree) => tree.path === selection.source && tree.branch === selection.branch);
+  const source = listing.find((tree) => cleanPath(tree.path) === cleanPath(selection.source) && tree.branch === selection.branch);
   if (!source) throw new Error("The selected source branch is not checked out anymore. Refresh the dialog.");
   const current = await listWorktreeChanges(source.path, on, exec);
   const available = new Map(current.map((file) => [file.path, file]));
