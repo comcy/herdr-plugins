@@ -1,0 +1,10 @@
+{
+  "place": "none",
+  "title": "Time",
+  "overlay": { "kind": "dialog", "width": 720, "height": 540 },
+  "palette": [
+    { "title": "Time: timer, stopwatch, tracking", "command": "mod.open", "args": { "name": "time-watch" }, "words": "pomodoro timer stopwatch tracking focus" },
+    { "title": "Time: pomodoro start / pause", "command": "time-watch.pomodoro", "words": "timer focus" },
+    { "title": "Time: stopwatch start / pause", "command": "time-watch.stopwatch", "words": "timer" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "place": "none",
+  "title": "Screensaver",
+  "overlay": { "kind": "dialog", "width": 440, "height": 330 },
+  "palette": [
+    { "title": "Screensaver: settings", "command": "mod.open", "args": { "name": "screensaver-settings" }, "words": "idle timeout enable disable" },
+    { "title": "Screensaver: enable / disable", "command": "mod.open", "args": { "name": "screensaver-toggle" }, "words": "idle on off" },
+    { "title": "Screensaver: show now", "command": "mod.open", "args": { "name": "screensaver" }, "words": "preview start" }
+  ]
+}

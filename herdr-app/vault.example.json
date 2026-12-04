@@ -3,6 +3,12 @@
   "captureDir": "Inbox",
   "attachmentDir": "Attachments",
   "exclude": [".obsidian", ".git", "_kb", "Templates"],
+  "todo": {
+    "targets": [
+      { "type": "daily" },
+      { "type": "file", "name": "Inbox", "path": "Inbox/Todos.md" }
+    ]
+  },
   "agents": [
     { "name": "Inbox triage", "argv": ["claude", "--model", "sonnet"], "task": "Go through Inbox/ and propose where each note belongs. Don't move anything yet." }
   ]

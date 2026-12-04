@@ -5,3 +5,5 @@
 *.log
 .DS_Store
 node_modules/
+herdr-app/mods/*/gpui-kit.d.ts
+herdr-app/mods/*/jsconfig.json

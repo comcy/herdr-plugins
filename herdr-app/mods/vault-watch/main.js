@@ -9,6 +9,7 @@ const find = (n, id) => (n?.id === id ? n : (n?.children ?? []).map((c) => find(
 const today = () => { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };   // local time
 const stamp = () => today().replace(/-/g, "") + new Date().toTimeString().slice(0, 8).replace(/:/g, "");   // 20261122143005, Obsidian style
 const popup = () => openOverlay({ mod: "vault-watch", kind: "popup", width: 540, height: 350 });
+const todo = () => openOverlay({ mod: "vault-todo", kind: "dialog", width: 520, height: 164 });
 
 const win = () => window()?.platform === "windows";
 // Windows: same output shape as `grep -rn` ("./rel/path.md:12:line") via PowerShell, so tasks.js parses both.
@@ -148,7 +149,7 @@ export default class VaultWatch extends View {
       .child(div().flex_none().text_size(11.5).text_color(tk.overdue ? t.ansi1 : t.ansi3).child(tk.overdue ? tk.due.slice(5) : "today"));
     const over = (tasks ?? []).filter((x) => x.overdue), due = (tasks ?? []).filter((x) => !x.overdue);
     return v_flex().id("vault").size_full().min_h(0).text_size(13).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
-      .child(h_flex().gap(6).items_center().h(42).flex_none().px(14).border_b(1).border_color(t.border).child(btn("v-cap", "+ Capture", popup)).child(div().flex_1())
+      .child(h_flex().gap(6).items_center().h(42).flex_none().px(14).border_b(1).border_color(t.border).child(btn("v-cap", "+ Capture", popup)).child(btn("v-todo", "+ Todo", todo)).child(div().flex_1())
         .child(div().id("v-reload").text_size(11.5).text_color(t.dim).cursor_pointer().on_click((_e, cx) => this.load(cx)).child("↻")))
       .child(v_flex().id("v-rows").flex_1().min_h(0).p(6).overflow_y_scrollbar().gap(2)
         .when(Boolean(this.err), (el) => el.child(div().p(10).text_color(t.ansi1).child(this.err)))

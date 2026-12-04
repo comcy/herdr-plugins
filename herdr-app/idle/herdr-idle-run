@@ -1,0 +1,7 @@
+#!/bin/sh
+# Service entry point: reads the timeout (seconds) from data/screensaver/seconds, which the
+# "Screensaver: settings" dialog writes, then runs herdr-idle. Default 300.
+conf=${HERDR_APP_HOME:-$HOME/.config/herdr-app}/data/screensaver/seconds
+secs=$(cat "$conf" 2>/dev/null)
+case $secs in ''|*[!0-9]*) secs=300 ;; esac
+exec herdr-idle "$secs" "herdr-app do mod.open --name screensaver" "herdr-app do screensaver.close >/dev/null 2>&1"

@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Vault todo",
+  "overlay": { "kind": "dialog", "width": 520, "height": 164 },
+  "palette": [
+    { "title": "Vault: quick todo (today's daily page)", "command": "mod.open", "args": { "name": "vault-todo" }, "words": "task todo daily obsidian journal" }
+  ]
+}
