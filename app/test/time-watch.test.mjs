@@ -74,7 +74,10 @@ const MIN = 60000, T0 = Date.UTC(2026, 11, 4, 10, 0, 0);
   const all = E.summarize(log);
   assert.equal(all.active, 2160);
   assert.deepEqual(all.spaces.map((s) => [s.name, s.secs]), [["a-renamed", 1860], ["b", 300]]);
-  assert.deepEqual(all.spaces[0].branches, [{ name: "feat/x", secs: 1200 }, { name: "main", secs: 660 }]);
+  assert.deepEqual(all.spaces[0].branches, [
+    { name: "feat/x", secs: 1200, days: [{ day: "2026-12-03", secs: 1200 }] },
+    { name: "main", secs: 660, days: [{ day: "2026-12-04", secs: 60 }, { day: "2026-12-01", secs: 600 }] },
+  ], "worktrees by time, each with its days, newest first");
   assert.equal(all.spaces[1].branches[0].name, "-");
   assert.equal(all.pomodoros, 1);
   assert.equal(all.focus, 2160 / (2160 + 360));
@@ -83,12 +86,38 @@ const MIN = 60000, T0 = Date.UTC(2026, 11, 4, 10, 0, 0);
   assert.equal(E.summarize(log, "2026-12-03").active, 1560);
   assert.equal(E.summarize(E.emptyLog()).focus, null);
 }
+// Repo name is the same for every worktree and layout.
+assert.equal(E.repoName("/w/api/.git", "/w/api"), "api");
+assert.equal(E.repoName("/w/api/.git", "/w/api.worktrees/feat/x"), "api", "worktree of a normal repo");
+assert.equal(E.repoName("/w/api/.bare", "/w/api/feat/x"), "api", ".bare layout");
+assert.equal(E.repoName("/srv/foo.git/", null), "foo");
+assert.equal(E.repoName(null, "/w/solo"), "solo");
+assert.equal(E.repoName(null, null), null);
 // Range starts are local calendar days.
 {
   const now = new Date(2026, 11, 4, 12).getTime();
   assert.equal(E.rangeStart("today", now), "2026-12-04");
   assert.equal(E.rangeStart("week", now), "2026-11-28");
   assert.equal(E.rangeStart("all", now), "");
+}
+// By day: newest first, today and yesterday always listed (empty if nothing tracked), labels with weekday.
+{
+  const log = E.emptyLog();
+  E.accrue(log, "2026-12-03", "a", "a", "main", 600);
+  E.accrue(log, "2026-12-05", "a", "a", "main", 1800);
+  E.accrue(log, "2026-12-05", "b", "b", null, 60);
+  E.accrueIdle(log, "2026-12-05", 120);
+  const now = new Date(2026, 11, 5, 14).getTime();
+  const days = E.byDay(log, now);
+  assert.deepEqual(days.map((d) => d.day), ["2026-12-05", "2026-12-04", "2026-12-03"]);
+  assert.deepEqual(days.map((d) => d.label), ["Today · Sat 2026-12-05", "Yesterday · Fri 2026-12-04", "Thu 2026-12-03"]);
+  assert.deepEqual(days.map((d) => d.active), [1860, 0, 600]);
+  assert.equal(days[0].idle, 120); assert.deepEqual(days[0].spaces.map((s) => s.name), ["a", "b"]);
+  assert.deepEqual(days[1].spaces, [], "yesterday is listed even without data");
+  assert.equal(E.byDay(log, now, 2).length, 2);
+  assert.equal(E.byDay(E.emptyLog(), now).length, 2, "an empty log still shows today and yesterday");
+  assert.equal(E.summarize(log, "2026-12-03", "2026-12-04").active, 600, "`to` is inclusive");
+  assert.equal(E.dayLabel("2026-12-01", new Date(2026, 11, 1, 0, 30).getTime()), "Today · Tue 2026-12-01", "just after midnight is still that day");
 }
 // Idle counts only after the threshold; 0 means input just happened.
 assert.equal(E.isIdle(0, T0, 3 * MIN), false);

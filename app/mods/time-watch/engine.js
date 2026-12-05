@@ -96,28 +96,63 @@ export const rangeStart = (range, now) => {
   return back === undefined ? "" : dayKey(now - back * 86400000);
 };
 
-/** Totals over days >= `from` ("" = all): spaces by time, each with its branches by time. */
-export const summarize = (log, from = "") => {
-  const spaces = new Map();
+/** Totals over days from `from` to `to` inclusive ("" = open end), by repo (space key) and, inside it, by worktree
+ *  (branch), each with the days it was worked on (newest first). Biggest first. */
+export const summarize = (log, from = "", to = "") => {
+  const repos = new Map();
   let active = 0, idle = 0, pomodoros = 0;
   for (const [day, d] of Object.entries(log.days)) {
-    if (day < from) continue;
+    if (day < from || (to && day > to)) continue;
     idle += d.idle ?? 0;
     for (const [key, e] of Object.entries(d.spaces)) {
-      const s = spaces.get(key) ?? { key, name: e.name, secs: 0, pomodoros: 0, branches: new Map() };
-      s.name = e.name; s.secs += e.secs; s.pomodoros += e.pomodoros ?? 0;
-      for (const [b, v] of Object.entries(e.branches)) s.branches.set(b, (s.branches.get(b) ?? 0) + v);
-      spaces.set(key, s);
+      const r = repos.get(key) ?? { key, name: e.name, secs: 0, pomodoros: 0, branches: new Map() };
+      r.name = e.name; r.secs += e.secs; r.pomodoros += e.pomodoros ?? 0;
+      for (const [b, v] of Object.entries(e.branches)) {
+        const w = r.branches.get(b) ?? { name: b, secs: 0, days: [] };
+        w.secs += v; w.days.push({ day, secs: v });
+        r.branches.set(b, w);
+      }
+      repos.set(key, r);
       active += e.secs; pomodoros += e.pomodoros ?? 0;
     }
   }
-  const list = [...spaces.values()].sort((a, b) => b.secs - a.secs)
-    .map((s) => ({ ...s, branches: [...s.branches].map(([name, secs]) => ({ name, secs })).sort((a, b) => b.secs - a.secs) }));
+  const list = [...repos.values()].sort((a, b) => b.secs - a.secs).map((r) => ({
+    ...r,
+    branches: [...r.branches.values()].sort((a, b) => b.secs - a.secs).map((w) => ({ ...w, days: w.days.sort((a, b) => b.day.localeCompare(a.day)) })),
+  }));
   return { spaces: list, active, idle, pomodoros, focus: active + idle > 0 ? active / (active + idle) : null };
+};
+
+/** Repo name from `git rev-parse --git-common-dir --show-toplevel` (absolute paths): the folder holding `.git` or
+ *  `.bare` (so every worktree of a repo gives the same name), `foo` for a bare `foo.git`. */
+export const repoName = (commonDir, toplevel) => {
+  const base = (p) => p.replace(/\/+$/, "").split("/").pop();
+  if (!commonDir) return toplevel ? base(toplevel) : null;
+  const b = base(commonDir);
+  if (b === ".git" || b === ".bare") return base(commonDir.replace(/\/+$/, "").split("/").slice(0, -1).join("/")) || null;
+  if (b.endsWith(".git")) return b.slice(0, -4);
+  return base(toplevel || commonDir);
 };
 
 /** Idle since `since` (ms, 0 = not idle) counts once it lasted `afterMs`. */
 export const isIdle = (since, now, afterMs) => since > 0 && now - since >= afterMs;
+
+/** "Today · Fri 2026-12-05", "Yesterday · Thu 2026-12-04", else "Wed 2026-12-03". */
+export const dayLabel = (day, now) => {
+  const [y, m, d] = day.split("-").map(Number);
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(y, m - 1, d).getDay()];
+  const prev = new Date(now); prev.setDate(prev.getDate() - 1);
+  const pre = day === dayKey(now) ? "Today · " : day === dayKey(prev.getTime()) ? "Yesterday · " : "";
+  return `${pre}${wd} ${day}`;
+};
+
+/** Newest day first, each with its own totals (see summarize). Days with data only, but today and yesterday are
+ *  always there, so an empty day shows as empty instead of missing. At most `limit` days. */
+export const byDay = (log, now, limit = 30) => {
+  const prev = new Date(now); prev.setDate(prev.getDate() - 1);
+  const days = new Set([dayKey(now), dayKey(prev.getTime()), ...Object.keys(log.days)]);
+  return [...days].sort().reverse().slice(0, limit).map((day) => ({ day, label: dayLabel(day, now), ...summarize(log, day, day) }));
+};
 
 /* ---- formatting ---- */
 

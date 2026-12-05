@@ -1,21 +1,21 @@
-// time-watch: Pomodoro / countdown timer, stopwatch, and per-space + branch time tracking.
+// time-watch: Pomodoro / countdown timer, stopwatch, and per-repo + worktree time tracking.
 // Two faces of one mod:
 //  - widget (`props.pill`): a small kept window. It IS the engine: its 1 s tick rings the timer and adds up
 //    the time you are active in the shown space. Closing it stops tracking.
 //  - dashboard (`mod.open:time-watch`): dialog with Timer / Stopwatch / Tracking. Opening it starts the widget.
 // Active = the herdr window is in front, there was input within the last `idleMin` minutes (herdr-idle, Wayland,
 // setting in the Tracking tab) and the screensaver is not showing. Otherwise the time is not added to the space.
-// Tracked per space name (default: its repo) and git branch. State: timer + stopwatch in shared("time-watch"), log in data/time-watch/log.json (see engine.js).
+// Tracked per git repo (the same for all its worktrees; else the space's name) and worktree (git branch). State: timer + stopwatch in shared("time-watch"), log in data/time-watch/log.json (see engine.js).
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, appHome, theme, props, closeOverlay, openOverlay, shared, setShared, spaces, window as appWindow,
-  notify, playSound, nextCommand, readTextFile, writeTextFile, checking } from "herdr";
+  notify, playSound, nextCommand, readTextFile, writeTextFile, checking, focused } from "herdr";
 import * as E from "./engine.js";
 
 const KEY = "time-watch", SS_KEY = "screensaver.open", SS_FRESH = 40000, FLUSH = 20000, PILL = "time-watch-pill";
 const PHASE = { work: "Focus", short: "Short break", long: "Long break", count: "Countdown" };
 const TABS = [["timer", "Timer"], ["stopwatch", "Stopwatch"], ["tracking", "Tracking"]];
-const RANGES = [["today", "Today"], ["week", "7 days"], ["month", "30 days"], ["all", "All"]];
+const RANGES = [["today", "Today"], ["week", "7 days"], ["month", "30 days"], ["all", "All"], ["days", "By day"]];
 
 // One engine per app run, shared by the widget and the dashboard (module code is shared by all copies).
 const G = { timer: null, sw: null, log: null, text: null, dirty: false, last: 0, state: "away", idleSince: 0, idleMin: 1, idleOff: false,
@@ -54,6 +54,26 @@ const flush = async () => {
 
 const activeSpace = () => spaces().find((s) => s.active) ?? null;
 
+// The repo of the shown space: the git repo of the focused terminal's folder (one name for all its worktrees, however
+// the space is named or wherever its first terminal wandered), else the space's name. Resolved once per folder.
+const gitCache = new Map();   // folder -> { repo, at }
+const repoOf = (folder) => {
+  if (!folder) return null;
+  const c = gitCache.get(folder), now = Date.now();
+  if (c && (c.repo || now - c.at < 60000)) return c.repo;
+  gitCache.set(folder, { repo: c?.repo ?? null, at: now });   // also stops a second lookup while this one runs
+  exec("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"]).then((r) => {
+    const [common, top] = r.stdout.split("\n");
+    gitCache.set(folder, { repo: r.code === 0 ? E.repoName(common, top) : null, at: Date.now() });
+  }, () => {});
+  return c?.repo ?? null;
+};
+/** What the shown space's time is booked on: { repo, worktree (branch or null) }. */
+const trackedAs = (sp) => {
+  const f = focused(), folder = sp.machine ? null : (f && f.space === sp.id ? f.cwd : null) || sp.folder;
+  return { repo: repoOf(folder) ?? sp.name, worktree: sp.branch };
+};
+
 // Learn about idleness through blocking herdr-idle calls (built by idle/install.sh): wait for 5 s without
 // input, remember since when, wait for the next input. The threshold (`idleMin`) is applied in tick(), so
 // changing it needs no restart. Without herdr-idle, only "window in front" counts.
@@ -76,7 +96,7 @@ const finished = (done, now) => {
   const t = G.timer, next = t.kind === "pomodoro" ? `${PHASE[t.phase]} ${E.clock(E.phaseMs(t))}${t.running ? "" : " (waiting)"}` : "";
   if (done === "work") {
     const sp = activeSpace();
-    if (sp && G.log) { E.addPomodoro(G.log, E.dayKey(now), sp.name, sp.name); G.dirty = true; }
+    if (sp && G.log) { const a = trackedAs(sp); E.addPomodoro(G.log, E.dayKey(now), a.repo, a.repo); G.dirty = true; }
   }
   notify({ title: done === "work" ? "Focus phase done" : done === "count" ? "Timer done" : "Break over", body: next, level: "success", timeout: 15000 });
   playSound("done");
@@ -96,12 +116,12 @@ const tick = (now, track) => {
   else if (saver || E.isIdle(G.idleSince, now, G.idleMin * 60000)) { G.state = saver ? "screensaver" : "idle"; if (G.log && dt > 0 && dt <= 5000) { E.accrueIdle(G.log, E.dayKey(now), dt / 1000); G.dirty = true; } }
   else if (sp && G.log) {
     G.state = "active";
-    if (dt > 0 && dt <= 5000) { E.accrue(G.log, E.dayKey(now), sp.name, sp.name, sp.branch, dt / 1000); G.dirty = true; }
+    if (dt > 0 && dt <= 5000) { const a = trackedAs(sp); E.accrue(G.log, E.dayKey(now), a.repo, a.repo, a.worktree, dt / 1000); G.dirty = true; }
   } else G.state = "away";
 };
 
 const todaySecs = (sp) => {
-  const d = G.log?.days[E.dayKey(Date.now())]?.spaces[sp.name];
+  const d = G.log?.days[E.dayKey(Date.now())]?.spaces[trackedAs(sp).repo];
   return d?.secs ?? 0;
 };
 
@@ -155,7 +175,7 @@ export default class TimeWatch extends View {
     if (timerShown) parts.push(div().text_color(tm.phase === "work" || tm.phase === "count" ? t.accent : t.ansi10 ?? t.working)
       .child(`${tm.running ? "" : "‖ "}${E.clock(E.remaining(tm, now))}`));
     if (G.sw.running || G.sw.acc > 0) parts.push(div().text_color(t.foreground).child(`⏱ ${E.clock(E.swElapsed(G.sw, now))}`));
-    if (sp) parts.push(div().text_color(t.muted).max_w(180).truncate().child(`${sp.name}${sp.branch ? " · " + sp.branch : ""}  ${E.dur(todaySecs(sp))}`));
+    if (sp) parts.push(div().text_color(t.muted).max_w(180).truncate().child(`${trackedAs(sp).repo}${sp.branch ? " · " + sp.branch : ""}  ${E.dur(todaySecs(sp))}`));
     return h_flex().id("tw-pill").h(26).px(10).gap(8).items_center().rounded(13).bg(t.popover).border_1().border_color(t.border)
       .text_size(12).cursor_pointer().hover((s) => s.bg(t.raised)).on_click(() => openDashboard())
       .tooltip(G.state === "active" ? "Counting. Click: timer, stopwatch, stats" : `Not counting: ${whyNot()}. Click: timer, stopwatch, stats`)
@@ -219,23 +239,46 @@ export default class TimeWatch extends View {
   }
 
   trackingTab(t) {
-    const now = Date.now(), sum = E.summarize(G.log ?? E.emptyLog(), E.rangeStart(this.range, now));
-    const live = now - G.seen < 3000, sp = activeSpace(), max = sum.spaces[0]?.secs || 1;
-    const row = (s, i) => v_flex().id(`sp-${i}`).gap(3).py(6).flex_none()
+    const now = Date.now(), log = G.log ?? E.emptyLog(), perDay = this.range === "days";
+    const sum = perDay ? null : E.summarize(log, E.rangeStart(this.range, now));
+    const live = now - G.seen < 3000, sp = activeSpace();
+    const showDays = !perDay && this.range !== "today";   // several days: under every worktree the days it was worked on
+    const card = (id) => v_flex().id(id).flex_none().gap(4).p(12).rounded(10).bg(t.surface).border_1().border_color(t.border);
+    // Bars are comparable across the whole view: widest worktree (one day) or widest day (several days).
+    const widest = (repos) => Math.max(1, ...repos.flatMap((r) => r.branches.flatMap((w) => (showDays ? w.days.map((d) => d.secs) : [w.secs]))));
+    const worktree = (w, id, max) => v_flex().id(id).gap(3).pt(6)
+      .child(h_flex().gap(10).items_center().pl(8)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(w.name))
+        .child(div().w(70).text_color(t.foreground).child(E.dur(w.secs))))
+      .when(!showDays, (el) => el.child(div().pl(8).child(this.bar(w.secs / max, t.accent, 4))))
+      .children(showDays ? w.days.map((d) => h_flex().id(`${id}-${d.day}`).gap(10).items_center().pl(24).text_size(12)
+        .child(div().w(190).text_color(t.muted).child(E.dayLabel(d.day, now)))
+        .child(div().flex_1().child(this.bar(d.secs / max, t.accent, 5)))
+        .child(div().w(70).text_color(t.dim).child(E.dur(d.secs)))) : []);
+    // A repo: its total on top, then its worktrees (and their days).
+    const repo = (r, id, max, nested) => (nested ? v_flex().id(id).flex_none().gap(2).pt(8) : card(id))
       .child(h_flex().gap(10).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_semibold().child(s.name))
-        .child(div().text_color(t.dim).child(s.pomodoros ? `${s.pomodoros} focus` : ""))
-        .child(div().w(70).text_color(t.foreground).child(E.dur(s.secs)))
-        .child(div().w(44).text_color(t.dim).child(`${Math.round((s.secs / (sum.active || 1)) * 100)}%`)))
-      .child(this.bar(s.secs / max, t.accent, 5))
-      .children(s.branches.slice(0, 6).map((b) => h_flex().gap(10).pl(12).text_size(12)
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(b.name)).child(div().w(70).text_color(t.dim).child(E.dur(b.secs)))));
+        .child(div().flex_1().min_w(0).truncate().text_size(nested ? 13 : 14).font_semibold().text_color(t.foreground).child(r.name))
+        .child(div().text_color(t.dim).child(r.pomodoros ? `${r.pomodoros} focus` : ""))
+        .child(div().text_color(t.accent).font_semibold().child(`${E.dur(r.secs)}${showDays ? " total" : ""}`)))
+      .children(r.branches.map((w, i) => worktree(w, `${id}-w${i}`, max)));
+    const rows = perDay
+      ? E.byDay(log, now).map((d) => card(`day-${d.day}`)
+        .child(h_flex().gap(14).items_center().pb(4).border_b(1).border_color(t.border)
+          .child(div().flex_1().text_size(14).text_color(t.foreground).font_semibold().child(d.label))
+          .child(div().text_size(12).text_color(t.muted).child(`Active ${E.dur(d.active)}`))
+          .child(div().text_size(12).text_color(t.dim).child(`Idle ${E.dur(d.idle)}`)))
+        .children(d.spaces.length ? d.spaces.map((r, i) => repo(r, `d-${d.day}-${i}`, widest(d.spaces), true))
+          : [div().id(`dn-${d.day}`).py(6).text_size(12).text_color(t.dim).child("nothing tracked")]))
+      : sum.spaces.map((r, i) => repo(r, `sp-${i}`, widest(sum.spaces), false));
+    const from = E.rangeStart(this.range, now), first = Object.keys(log.days).sort()[0];
+    const span = this.range === "today" ? E.dayLabel(E.dayKey(now), now) : this.range === "all" ? (first ? `since ${first}` : "") : `${from} – ${E.dayKey(now)}`;
     return v_flex().size_full().min_h(0).p(16).gap(10)
       .child(h_flex().gap(6).items_center()
         .children(RANGES.map(([id, l]) => this.btn(`r-${id}`, l, () => { this.range = id; }, { h: 28, px: 12, on: this.range === id })))
         .child(div().flex_1())
         .child(div().text_color(live ? t.ansi10 ?? t.working : t.ansi3).child(live
-          ? `tracking${sp ? ": " + sp.name + (sp.branch ? " · " + sp.branch : "") : ""} (${G.state})`
+          ? `tracking${sp ? ": " + trackedAs(sp).repo + (sp.branch ? " · " + sp.branch : "") : ""} (${G.state})`
           : "tracking off: widget closed")))
       .child(h_flex().gap(8).items_center().text_color(t.muted)
         .child(div().child("Stops counting after"))
@@ -243,15 +286,16 @@ export default class TimeWatch extends View {
         .child(div().w(54).px(4).text_color(t.foreground).child(`${G.idleMin} min`))
         .child(this.btn("i-p", "+", () => setIdleMin(G.idleMin + 1), { h: 24, px: 9 }))
         .child(div().text_color(t.dim).text_size(12).child(G.idleOff ? "without input (needs herdr-idle: not found)" : "without input, or while the screensaver shows")))
-      .child(h_flex().gap(18).text_color(t.muted)
+      .when(!perDay, (el) => el.child(h_flex().gap(18).text_color(t.muted)
+        .child(div().text_color(t.foreground).child(span))
         .child(div().child(`Active ${E.dur(sum.active)}`))
         .child(div().child(`Idle in front ${E.dur(sum.idle)}`))
         .child(div().child(sum.focus === null ? "Focus –" : `Focus ${Math.round(sum.focus * 100)}%`))
-        .child(div().child(`Focus phases ${sum.pomodoros}`)))
-      .child(v_flex().id("tw-rows").flex_1().min_h(0).overflow_y_scrollbar().gap(2)
+        .child(div().child(`Focus phases ${sum.pomodoros}`))))
+      .child(v_flex().id("tw-rows").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
         .when(!G.log, (el) => el.child(div().p(10).text_color(t.dim).child("loading…")))
-        .when(Boolean(G.log) && sum.spaces.length === 0, (el) => el.child(div().p(10).text_color(t.dim).child("nothing tracked yet")))
-        .children(sum.spaces.map(row)));
+        .when(Boolean(G.log) && !perDay && sum.spaces.length === 0, (el) => el.child(div().p(10).text_color(t.dim).child("nothing tracked yet")))
+        .children(rows));
   }
 
   renderDashboard(t) {
