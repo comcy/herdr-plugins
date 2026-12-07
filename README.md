@@ -1,20 +1,14 @@
 # herdr-plugins
-Small plugins for [Herdr](https://herdr.dev) (tested with 0.9.5).
 
-| Plugin | What |
-|---|---|
-| [`claude-layout`](claude-layout) | Split current pane into shell \| claude + test shell |
-| [`gh-watch`](gh-watch) | Live GitHub Actions runs / open PRs popup with spinner |
-| [`ado-watch`](ado-watch) | Live Azure DevOps pipeline runs / active PRs popup with spinner |
+Extensions for [Herdr](https://herdr.dev). Herdr comes in two flavors with different extension systems, so the repo is split by what you run:
 
-| [`herdr-app/`](herdr-app) | Mods + layout for native herdr-app (spaces grouping, GitHub dialog/panel, Azure DevOps, Branches and Explorer panels, editor/browser menu) |
+| Folder | For | What is in it |
+|---|---|---|
+| [`app/`](app) | the native **herdr-app** (main focus) | mods (JavaScript panels, dialogs, widgets), layouts, themes, helpers (idle watcher), tests |
+| [`tui/`](tui) | the terminal UI **`herdr`** | plugins (`herdr-plugin.toml` + shell scripts) |
 
-Install from a clone (`link`) or straight from GitHub (`install owner/repo/subdir`):
+Start with [`app/README.md`](app/README.md) (install: `app/install.sh`) or [`tui/README.md`](tui/README.md) (install: `herdr plugin link ./tui/<plugin>`).
 
-    herdr plugin link ./claude-layout
-    herdr plugin link ./gh-watch
-    herdr plugin link ./ado-watch
-    # or: herdr plugin install <owner>/herdr-plugins/gh-watch
+`gh-watch` and `ado-watch` exist on both sides: same idea (live GitHub Actions/PRs, Azure DevOps pipelines/PRs), but separate implementations, shell scripts for the TUI and JavaScript mods for the app. They share no code, only the `gh` / `az` CLIs they call, so there is no common folder. One will be added if code is ever actually shared.
 
-Keybindings: see [`config.example.toml`](config.example.toml).
-Plugins run unsandboxed as your user; skim the scripts before installing.
+Plugins and mods run unsandboxed as your user; skim the scripts before installing.
