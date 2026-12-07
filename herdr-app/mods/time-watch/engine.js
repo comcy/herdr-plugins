@@ -104,15 +104,17 @@ export const summarize = (log, from = "") => {
     if (day < from) continue;
     idle += d.idle ?? 0;
     for (const [key, e] of Object.entries(d.spaces)) {
-      const s = spaces.get(key) ?? { key, name: e.name, secs: 0, pomodoros: 0, branches: new Map() };
+      const s = spaces.get(key) ?? { key, name: e.name, secs: 0, pomodoros: 0, branches: new Map(), days: new Map() };
       s.name = e.name; s.secs += e.secs; s.pomodoros += e.pomodoros ?? 0;
       for (const [b, v] of Object.entries(e.branches)) s.branches.set(b, (s.branches.get(b) ?? 0) + v);
+      s.days.set(day, { secs: e.secs, branches: Object.entries(e.branches).map(([name, secs]) => ({ name, secs })).sort((a, b) => b.secs - a.secs) });
       spaces.set(key, s);
       active += e.secs; pomodoros += e.pomodoros ?? 0;
     }
   }
   const list = [...spaces.values()].sort((a, b) => b.secs - a.secs)
-    .map((s) => ({ ...s, branches: [...s.branches].map(([name, secs]) => ({ name, secs })).sort((a, b) => b.secs - a.secs) }));
+    .map((s) => ({ ...s, branches: [...s.branches].map(([name, secs]) => ({ name, secs })).sort((a, b) => b.secs - a.secs),
+      days: [...s.days].sort(([a], [b]) => b.localeCompare(a)).map(([day, data]) => ({ day, ...data })) }));
   return { spaces: list, active, idle, pomodoros, focus: active + idle > 0 ? active / (active + idle) : null };
 };
 

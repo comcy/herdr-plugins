@@ -4,11 +4,15 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkoutBranch, cloneBareRepository, createWorktree, focusedRepositoryLocation, inspectRepository, listWorktreeChanges, parseBranches, scratchBranch } from "../mods/branches-code/git.js";
+import { checkoutBranch, cloneBareRepository, createWorktree, filterBranches, focusedRepositoryLocation, inspectRepository, listWorktreeChanges, parseBranches, scratchBranch } from "../mods/branches-code/git.js";
+import { adoProject, dailyNotePath, workEntry, workItemId, workMarker, upsertWorkEntry, workNotes } from "../mods/vault-watch/work.js";
 
 const sorted = parseBranches("old\t100\nnew\t300\nmid\t200\n", "origin/old\t\t100\norigin/new\t\t300\norigin/mid\t\t200\norigin/HEAD\trefs/remotes/origin/new\t300\n", "origin");
-assert.deepEqual(sorted.local.map((branch) => branch.branch), ["new", "mid", "old"]);
-assert.deepEqual(sorted.remote.map((branch) => branch.remoteRef), ["origin/new", "origin/mid", "origin/old"]);
+assert.deepEqual(sorted.local.map((branch) => branch.branch), ["mid", "new", "old"]);
+assert.deepEqual(sorted.remote.map((branch) => branch.remoteRef), ["origin/mid", "origin/new", "origin/old"]);
+assert.deepEqual(filterBranches(sorted, "NEW").local.map((branch) => branch.branch), ["new"]);
+assert.deepEqual(filterBranches(sorted, "origin/mid").remote.map((branch) => branch.remoteRef), ["origin/mid"]);
+assert.deepEqual(filterBranches(sorted, "").local.map((branch) => branch.branch), ["mid", "new", "old"]);
 
 function git(cwd, args) {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -47,6 +51,26 @@ assert.deepEqual(focusedRepositoryLocation(
   [{ pane: "stale", focused: true, cwd: "C:/w/herdr-plugins", tab: "plugin-tab" }, { pane: "target", focused: false, cwd: "C:/work/target-repo", tab: "target-tab" }],
   [{ id: "plugin-space", active: true, folder: "C:/w/herdr-plugins", machine: null, tabs: [{ id: "plugin-tab" }] }, { id: "target-space", active: false, folder: "C:/work/target-repo", machine: "target-machine", tabs: [{ id: "target-tab" }] }],
 ), { cwd: "C:/work/target-repo", on: "target-machine" });
+
+assert.equal(workItemId("features/941790-AddUnmappedKeywordsToCSV"), "941790");
+assert.equal(workItemId("scratch/no-ticket"), null);
+assert.deepEqual(adoProject("https://dev.azure.com/acme/Platform/_git/api"), { organization: "https://dev.azure.com/acme", org: "acme", project: "Platform" });
+assert.deepEqual(adoProject("https://dev.azure.com/acme/Platform/_git/api?version=GBmain"), { organization: "https://dev.azure.com/acme", org: "acme", project: "Platform" });
+assert.equal(adoProject("https://github.com/acme/api.git"), null);
+assert.equal(dailyNotePath({ folder: "journal", format: "YYYY/YYYY-MM/YYYY-MM-DD" }, new Date(2026, 11, 5, 12)), "journal/2026/2026-12/2026-12-05.md");
+const marker = workMarker("Platform", "941790-AddUnmappedKeywordsToCSV", "features/941790-AddUnmappedKeywordsToCSV");
+const entry = workEntry({ repo: "Platform", worktree: "941790-AddUnmappedKeywordsToCSV", branch: "features/941790-AddUnmappedKeywordsToCSV", marker, workItem: { id: "941790", type: "User Story", title: "Map keywords", url: "https://dev.azure.com/acme/Platform/_workitems/edit/941790" } });
+assert.ok(entry.startsWith("- [User Story 941790: Map keywords](https://dev.azure.com/acme/Platform/_workitems/edit/941790)"));
+const initial = upsertWorkEntry("# 2026-12-05\n\n## Notes\n\n- Note ...\n\n## Later\n", "## Notes", marker, entry);
+assert.ok(initial.includes("## Notes\n\n- Note ...\n" + entry));
+assert.ok(initial.includes("\n\n## Later"));
+assert.equal(workNotes(initial, marker), "");
+const added = upsertWorkEntry(initial, "## Notes", marker, entry, "Investigated parser\nFound edge case");
+assert.equal(workNotes(added, marker), "Investigated parser\nFound edge case");
+const updated = upsertWorkEntry(added, "## Notes", marker, entry, "Updated note");
+assert.equal((updated.match(/<!-- herdr-work:/g) ?? []).length, 1);
+assert.equal(workNotes(updated, marker), "Updated note");
+assert.ok(upsertWorkEntry("# note\n", "## Notes", marker, entry).includes("## Notes\n\n" + entry));
 
 await fixture(async (tmp) => {
   const repoPath = join(tmp, "repo");

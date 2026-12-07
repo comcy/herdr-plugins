@@ -3,7 +3,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, focused, layout, openOverlay, closeOverlay, panes, props, run, spaces, theme } from "herdr";
-import { checkoutBranch, cloneBareRepository, createWorktree, focusedRepositoryLocation, inspectRepository, listWorktreeChanges, scratchBranch } from "./git.js";
+import { checkoutBranch, cloneBareRepository, createWorktree, filterBranches, focusedRepositoryLocation, inspectRepository, listWorktreeChanges, scratchBranch } from "./git.js";
 
 const find = (node, id) => node?.id === id ? node : (node?.children ?? []).map((child) => find(child, id)).find(Boolean);
 const pathText = (path) => {
@@ -40,14 +40,15 @@ export default class Branches extends View {
     if (this.mode === "actions") { this.actionBusy = false; this.actionError = ""; return; }
     if (this.mode === "worktree") { this.initWorktree(cx); return; }
     if (this.mode === "clone") { this.initClone(cx); return; }
-    this.repo = null;
+    this.search = "";
     this.error = "";
     this.notice = "";
     this.loading = false;
     this.busy = null;
     this.loc = "";
     this.last = 0;
-    this.sequence = 0;
+    this.searchInput = InputState.new({ value: "", placeholder: "Filter branches…" });
+    this.searchInput.on("change", (_e, cx) => { this.search = this.searchInput.value(); cx.notify(); });
     if (this.visible()) this.load(cx);
     cx.timer.every(3000, (cx) => {
       if (!this.visible() || this.busy || this.loading) return;
@@ -91,7 +92,7 @@ export default class Branches extends View {
     cx.spawn(async (cx) => {
       try {
         const result = await cloneBareRepository(d.parent, d.url, d.name, d.machine, exec);
-        openCheckout(result.path, d.machine);
+        this.openWorkNote({ name: result.name, repoRoot: result.repoRoot }, result.path, result.branch, d.machine);
         d.busy = false;
         closeOverlay(overlay);
       } catch (e) {
@@ -103,11 +104,13 @@ export default class Branches extends View {
   }
   initWorktree(cx) {
     const p = props() ?? {};
-    this.dialog = { cwd: p.cwd, machine: p.machine ?? null, repo: null, loading: true, busy: false, error: "", selected: p.target ?? null, newBranch: "", source: null, changes: [], chosen: new Map(), removeSource: false, sourceLoading: false };
+    this.dialog = { cwd: p.cwd, machine: p.machine ?? null, repo: null, loading: true, busy: false, error: "", selected: p.target ?? null, newBranch: "", filter: "", source: null, changes: [], chosen: new Map(), removeSource: false, sourceLoading: false };
     this.dialog.handle = cx.focus_handle();
-    this.dialog.input = InputState.new({ value: "", placeholder: "feature/my-branch" });
-    this.dialog.input.on("change", (_e, cx) => { this.dialog.newBranch = this.dialog.input.value(); this.dialog.error = ""; cx.notify(); });
-    this.dialog.input.on("submit", (_e, cx) => this.createNewWorktree(cx));
+    this.dialog.input = InputState.new({ value: "", placeholder: "Filter branches…" });
+    this.dialog.input.on("change", (_e, cx) => { this.dialog.filter = this.dialog.input.value(); this.dialog.error = ""; cx.notify(); });
+    this.dialog.branchInput = InputState.new({ value: "", placeholder: "feature/my-branch" });
+    this.dialog.branchInput.on("change", (_e, cx) => { this.dialog.newBranch = this.dialog.branchInput.value(); this.dialog.error = ""; cx.notify(); });
+    this.dialog.branchInput.on("submit", (_e, cx) => this.createNewWorktree(cx));
     this.dialog.handle.focus();
     cx.spawn(async (cx) => {
       try { this.dialog.repo = await inspectRepository(this.dialog.cwd, this.dialog.machine, exec); }
@@ -135,6 +138,7 @@ export default class Branches extends View {
         const repo = await inspectRepository(p.cwd, p.machine, exec);
         const result = await checkoutBranch(repo, p.target, p.machine, exec);
         if (result.open) openCheckout(result.path, p.machine);
+        this.openWorkNote(repo, result.path, p.target.branch, p.machine);
         this.actionBusy = false;
         closeOverlay(p.overlay);
       } catch (e) {
@@ -173,6 +177,10 @@ export default class Branches extends View {
     d.error = "";
     cx.notify();
   }
+  openWorkNote(repo, folder, branch, on) {
+    const work = { repo: repo.name || base(repo.repoRoot), worktree: branch || "detached HEAD", branch: branch || "HEAD", folder, on };
+    run("vault-watch.worktree-note", JSON.stringify(work));
+  }
   createWorktreeTarget(target, cx) {
     const d = this.dialog;
     if (!d?.repo || d.busy || !target) return;
@@ -186,6 +194,7 @@ export default class Branches extends View {
         const selection = d.source ? { source: d.source.path, branch: d.source.branch, files, removeSource: d.removeSource } : null;
         const result = await createWorktree(d.repo, target, d.machine, exec, selection);
         openCheckout(result.path, d.machine);
+        this.openWorkNote(d.repo, result.path, target.branch, d.machine);
         d.busy = false;
         closeOverlay(overlay);
       } catch (e) {
@@ -242,6 +251,7 @@ export default class Branches extends View {
       try {
         const result = await checkoutBranch(repo, target, at.on, exec);
         if (result.open) openCheckout(result.path, at.on);
+        this.openWorkNote(repo, result.path, target.branch, at.on);
         succeeded = true;
       } catch (e) { this.error = String(e?.message ?? e); }
       this.busy = null;
@@ -328,13 +338,12 @@ export default class Branches extends View {
   }
   renderWorktree() {
     const d = this.dialog, t = theme(), repo = d.repo;
-    const local = repo?.branches.local ?? [], remote = repo?.branches.remote ?? [];
+    const branches = filterBranches(repo?.branches ?? { local: [], remote: [] }, d.filter), local = branches.local, remote = branches.remote;
     const selectedOccupied = Boolean(repo && d.selected && repo.worktrees.some((worktree) => worktree.branch === d.selected.branch));
     const chosenFiles = d.changes.filter((file) => Object.values(d.chosen.get(file.path) ?? {}).some(Boolean));
     const incompleteMove = d.removeSource && chosenFiles.some((file) => ["staged", "unstaged", "untracked"].some((part) => file[part] && !d.chosen.get(file.path)[part]));
     const ready = !d.busy && !d.loading && !d.sourceLoading && !incompleteMove;
-    const canCreate = Boolean(repo && d.selected && !selectedOccupied && ready);
-    const canNew = Boolean(repo && d.newBranch.trim() && ready);
+    const canCreate = Boolean(repo && d.selected && !selectedOccupied && ready), canNew = Boolean(repo && d.newBranch.trim() && ready);
     const label = (text) => div().pt(2).pb(1).text_size(11.5).text_color(t.dim).child(text);
     const button = (id, text, primary, disabled, action) => h_flex().id(id).h(32).px(11).items_center().justify_center().rounded(8).border_1()
       .border_color(disabled ? t.border : primary ? t.solid : t.input).bg(disabled ? t.background : primary ? t.solid : t.raised)
@@ -365,13 +374,13 @@ export default class Branches extends View {
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props()?.overlay); cx.stop_propagation(); } })
       .child(h_flex().items_center().child(div().flex_1().font_semibold().child("Create worktree")).child(div().text_size(11).text_color(t.dim).child("Esc closes")))
       .child(div().text_size(11.5).text_color(t.muted).child(repo ? `${repo.name} · new branch starts at ${d.source?.branch ?? repo.currentBranch ?? "HEAD"}` : "Choose an existing branch or create one from HEAD."))
+      .child(label("Filter branches"))
+      .child(Input.new(d.input).h(32).px(10).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).text_color(t.foreground).accessibility_label("Filter branches"))
       .child(label("Existing branches — already checked out branches cannot be duplicated"))
       .child(list)
-      .child(label("Or create a new branch from current HEAD"))
-      .child(Input.new(d.input).h(32).px(10).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).text_color(t.foreground))
+      .child(label("Create new branch from current HEAD"))
       .child(label("Take changes from a checked-out source branch (optional)"))
-      .child(sourceList)
-      .child(changeList)
+      .child(sourceList).child(changeList)
       .when(Boolean(d.source), (el) => el.child(div().id("branch-worktree-remove-source").px(8).py(5).rounded(5).text_size(11.5)
         .text_color(d.removeSource ? t.foreground : t.muted).when(d.removeSource, (row) => row.bg(t.selected))
         .when(!d.busy, (row) => row.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { d.removeSource = !d.removeSource; cx.notify(); }))
@@ -413,17 +422,18 @@ export default class Branches extends View {
     const t = theme(), repo = this.repo;
     const branchName = repo?.currentBranch ?? (repo?.isBare ? "bare repository" : "detached HEAD");
     const canScratch = Boolean(repo?.top && !repo.isBare && !this.busy && JSON.stringify(this.where()) === this.loc);
-    const local = repo?.branches.local ?? [], remote = repo?.branches.remote ?? [];
+    const branches = filterBranches(repo?.branches ?? { local: [], remote: [] }, this.search);
     const body = v_flex().id("branches-list").flex_1().min_h(0).overflow_y_scrollbar().gap(3).p(6)
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_color(t.ansi1).child(this.error)))
       .when(Boolean(this.notice), (el) => el.child(div().px(10).py(5).text_color(t.ansi2).child(this.notice)))
       .when(!this.error && this.loading && !repo, (el) => el.child(div().p(10).text_color(t.dim).child("Loading branches…")))
       .when(!this.error && !this.loading && !repo, (el) => el.child(div().p(10).text_color(t.dim).child("No Git repository in the focused pane.")))
-      .when(Boolean(repo), (el) => el.children([this.section("local", "LOCAL", local, t), this.section("remote", "REMOTE", remote, t)]));
+      .when(Boolean(repo), (el) => el.children([this.section("local", "LOCAL", branches.local, t), this.section("remote", "REMOTE", branches.remote, t)]));
     return v_flex().id("branches-code").size_full().min_h(0).text_size(13).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
       .child(h_flex().gap(6).items_center().h(42).flex_none().px(10).border_b(1).border_color(t.border)
         .child(div().flex_none().text_color(t.foreground).child("git"))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(repo ? `${repo.name} · ${branchName}` : this.where().cwd ?? ""))
+        .when(Boolean(repo), (el) => el.child(div().w(160).flex_none().child(Input.new(this.searchInput).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).text_color(t.foreground).accessibility_label("Filter branches"))))
         .child(div().id("branches-scratch").flex_none().px(5).rounded(4).text_size(11).text_color(canScratch ? t.muted : t.dim)
           .when(canScratch, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.scratch(cx)))
           .tooltip("Move staged, unstaged, and untracked changes to a new scratch branch")

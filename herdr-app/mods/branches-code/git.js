@@ -52,10 +52,16 @@ export function parseBranches(localValue, remoteValue, remoteNamesValue) {
     if (!branch || branch === "HEAD") continue;
     remote.push({ kind: "remote", branch, ref: `refs/remotes/${short}`, remoteRef: short, at: Number(time) || 0 });
   }
-  const recent = (a, b) => b.at - a.at || a.branch.localeCompare(b.branch);
-  local.sort(recent);
-  remote.sort((a, b) => recent(a, b) || a.remoteRef.localeCompare(b.remoteRef));
+  local.sort((a, b) => a.branch.localeCompare(b.branch));
+  remote.sort((a, b) => a.remoteRef.localeCompare(b.remoteRef));
   return { local, remote };
+}
+
+export function filterBranches(branches, query) {
+  const search = String(query ?? "").trim().toLowerCase();
+  if (!search) return branches;
+  const matches = (branch) => `${branch.branch} ${branch.remoteRef ?? ""}`.toLowerCase().includes(search);
+  return { local: branches.local.filter(matches), remote: branches.remote.filter(matches) };
 }
 
 export async function inspectRepository(folder, on, exec) {

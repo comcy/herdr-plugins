@@ -74,8 +74,13 @@ const MIN = 60000, T0 = Date.UTC(2026, 11, 4, 10, 0, 0);
   const all = E.summarize(log);
   assert.equal(all.active, 2160);
   assert.deepEqual(all.spaces.map((s) => [s.name, s.secs]), [["a-renamed", 1860], ["b", 300]]);
+  assert.deepEqual(all.spaces[0].days, [
+    { day: "2026-12-04", secs: 60, branches: [{ name: "main", secs: 60 }] },
+    { day: "2026-12-03", secs: 1200, branches: [{ name: "feat/x", secs: 1200 }] },
+    { day: "2026-12-01", secs: 600, branches: [{ name: "main", secs: 600 }] },
+  ]);
   assert.deepEqual(all.spaces[0].branches, [{ name: "feat/x", secs: 1200 }, { name: "main", secs: 660 }]);
-  assert.equal(all.spaces[1].branches[0].name, "-");
+  assert.deepEqual(all.spaces[1].days, [{ day: "2026-12-04", secs: 300, branches: [{ name: "-", secs: 300 }] }]);
   assert.equal(all.pomodoros, 1);
   assert.equal(all.focus, 2160 / (2160 + 360));
   const today = E.summarize(log, "2026-12-04");

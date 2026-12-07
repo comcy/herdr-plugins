@@ -228,8 +228,14 @@ export default class TimeWatch extends View {
         .child(div().w(70).text_color(t.foreground).child(E.dur(s.secs)))
         .child(div().w(44).text_color(t.dim).child(`${Math.round((s.secs / (sum.active || 1)) * 100)}%`)))
       .child(this.bar(s.secs / max, t.accent, 5))
-      .children(s.branches.slice(0, 6).map((b) => h_flex().gap(10).pl(12).text_size(12)
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(b.name)).child(div().w(70).text_color(t.dim).child(E.dur(b.secs)))));
+      .children(s.days.flatMap((d) => [
+        h_flex().gap(10).pl(12).text_size(12)
+          .child(div().flex_1().min_w(0).text_color(t.muted).child(d.day))
+          .child(div().w(70).text_color(t.dim).child(E.dur(d.secs))),
+        ...d.branches.map((b) => h_flex().gap(10).pl(24).text_size(11)
+          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(b.name))
+          .child(div().w(70).text_color(t.dim).child(E.dur(b.secs)))),
+      ]));
     return v_flex().size_full().min_h(0).p(16).gap(10)
       .child(h_flex().gap(6).items_center()
         .children(RANGES.map(([id, l]) => this.btn(`r-${id}`, l, () => { this.range = id; }, { h: 28, px: 12, on: this.range === id })))

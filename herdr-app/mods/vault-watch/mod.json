@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Vault", "overlay": { "kind": "popup", "width": 540, "height": 350 } }
+{"place":"none","title":"Vault","overlay":{"kind":"popup","width":540,"height":350},"palette":[{"title":"Vault: work notes for current worktree","command":"vault-watch.current-work-notes","words":"work notes journal daily repository branch worktree"}]}
